@@ -105,6 +105,7 @@ local function EnsureZoomIndicator()
 			GameTooltip:SetText("Click to reset map zoom", 1, 0.82, 0)
 			GameTooltip:AddLine("Middle-Click map: center on player", 0.8, 0.8, 0.8)
 			GameTooltip:AddLine("Shift + Scroll: fast zoom", 0.8, 0.8, 0.8)
+			GameTooltip:AddLine("Shift + Right-Click map: share cursor coords", 0.8, 0.8, 0.8)
 			GameTooltip:Show()
 		end)
 		zoomBtn:SetScript("OnLeave", function()
@@ -169,9 +170,9 @@ local function ReplaceCoordinates()
 		end
 	end
 
-	-- Reuse or create coordinate frames
+	-- Reuse or create coordinate frames (player frame is a clickable Button to share coords in chat)
 	local myCoords = _G["MagnifyCoordsFrame"] or CreateFrame("Frame", "MagnifyCoordsFrame", WorldMapFrame)
-	local myPlayer = _G["MagnifyPlayerFrame"] or CreateFrame("Frame", "MagnifyPlayerFrame", WorldMapFrame)
+	local myPlayer = _G["MagnifyPlayerFrame"] or CreateFrame("Button", "MagnifyPlayerFrame", WorldMapFrame)
 
 	if not myCoords.text then
 		myCoords:SetWidth(155)
@@ -191,6 +192,23 @@ local function ReplaceCoordinates()
 		myPlayer.text:SetTextColor(1, 0.82, 0) -- gold
 		myPlayer.text:SetAllPoints()
 		myPlayer.text:SetJustifyH("RIGHT")
+
+		myPlayer:SetScript("OnClick", function()
+			local px, py = GetPlayerMapPosition("player")
+			if px and py and (px > 0 or py > 0) and Magnify_ShareCoordsToChat then
+				Magnify_ShareCoordsToChat(GetRealZoneText() or "", px * 100, py * 100)
+			end
+		end)
+		myPlayer:SetScript("OnEnter", function()
+			this.text:SetTextColor(1, 1, 1)
+			GameTooltip:SetOwner(this, "ANCHOR_TOP")
+			GameTooltip:SetText("Click to share player coordinates in chat", 1, 0.82, 0)
+			GameTooltip:Show()
+		end)
+		myPlayer:SetScript("OnLeave", function()
+			this.text:SetTextColor(1, 0.82, 0)
+			GameTooltip:Hide()
+		end)
 	end
 
 	EnsureZoomIndicator()

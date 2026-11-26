@@ -28,7 +28,10 @@ SlashCmdList['MAGNIFY'] = function(msg)
 		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffzoom reset - toggle resetting zoom upon closing the map')
 		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffzoom max <1.2-5.0> - set max world map zoom')
 		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffzoom step <0.05-1.0> - set mousewheel zoom step')
-		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffpin scale - toggle inverse scaling for party/raid/corpse pins')
+		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffsmooth - toggle smooth zoom animation')
+		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffauto center - toggle auto-centering on player when opening zoomed map')
+		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffpin scale - toggle inverse scaling for party/raid/corpse/MMM pins')
+		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffping - toggle 2D world map ping ring')
 		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffcoords - toggle Magnify map coordinates')
 		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffcenter - center zoomed map on player')
 		DEFAULT_CHAT_FRAME:AddMessage('|cffcecece/magnify |cffffffffreset - restore default settings')
@@ -38,8 +41,11 @@ SlashCmdList['MAGNIFY'] = function(msg)
 		DEFAULT_CHAT_FRAME:AddMessage('  Arrow scale: |cff3083dd' .. string.format('%.2f', Magnify_Settings['arrow_scale']) .. '|cffffffff')
 		DEFAULT_CHAT_FRAME:AddMessage('  Max zoom: |cff3083dd' .. string.format('%.2fx', Magnify_Settings['max_zoom']) .. '|cffffffff')
 		DEFAULT_CHAT_FRAME:AddMessage('  Zoom step: |cff3083dd' .. string.format('%.2f', Magnify_Settings['zoom_step']) .. '|cffffffff')
+		DEFAULT_CHAT_FRAME:AddMessage('  Smooth zoom: ' .. FormatBool(Magnify_Settings['smooth_zoom']))
 		DEFAULT_CHAT_FRAME:AddMessage('  Zoom reset on close: ' .. FormatBool(Magnify_Settings['zoom_reset']))
+		DEFAULT_CHAT_FRAME:AddMessage('  Auto-center on open: ' .. FormatBool(Magnify_Settings['auto_center']))
 		DEFAULT_CHAT_FRAME:AddMessage('  Pin inverse scale: ' .. FormatBool(Magnify_Settings['pin_scale']))
+		DEFAULT_CHAT_FRAME:AddMessage('  2D ping ring: ' .. FormatBool(Magnify_Settings['ping_ring']))
 		DEFAULT_CHAT_FRAME:AddMessage('  Coordinates: ' .. FormatBool(Magnify_Settings['show_coords']))
 	elseif args[1] == 'arrow' then
 		if args[2] == 'flash' then
@@ -82,10 +88,19 @@ SlashCmdList['MAGNIFY'] = function(msg)
 		else
 			Print('Usage: /magnify zoom reset | /magnify zoom max <1.2-5.0> | /magnify zoom step <0.05-1.0>')
 		end
+	elseif args[1] == 'smooth' then
+		Magnify_Settings['smooth_zoom'] = not Magnify_Settings['smooth_zoom']
+		Print('Smooth zoom animation ' .. FormatBool(Magnify_Settings['smooth_zoom']) .. '.')
+	elseif args[1] == 'auto' and args[2] == 'center' then
+		Magnify_Settings['auto_center'] = not Magnify_Settings['auto_center']
+		Print('Auto-center on player when opening zoomed map ' .. FormatBool(Magnify_Settings['auto_center']) .. '.')
 	elseif args[1] == 'pin' and args[2] == 'scale' then
 		Magnify_Settings['pin_scale'] = not Magnify_Settings['pin_scale']
 		if Magnify_ApplySettings then Magnify_ApplySettings() end
-		Print('Party/raid/corpse pin inverse scaling ' .. FormatBool(Magnify_Settings['pin_scale']) .. '.')
+		Print('Party/raid/corpse/MMM pin inverse scaling ' .. FormatBool(Magnify_Settings['pin_scale']) .. '.')
+	elseif args[1] == 'ping' then
+		Magnify_Settings['ping_ring'] = not Magnify_Settings['ping_ring']
+		Print('2D world map ping ring ' .. FormatBool(Magnify_Settings['ping_ring']) .. '.')
 	elseif args[1] == 'coords' then
 		Magnify_Settings['show_coords'] = not Magnify_Settings['show_coords']
 		if Magnify_ApplySettings then Magnify_ApplySettings() end

@@ -11,7 +11,10 @@ local DEFAULT_SETTINGS = {
 	['zoom_step'] = 0.2,
 	['zoom_reset'] = false,
 	['pin_scale'] = true,
-	['show_coords'] = true
+	['show_coords'] = true,
+	['auto_center'] = true,
+	['smooth_zoom'] = true,
+	['ping_ring'] = true
 }
 
 local WorldMapPlayerModel = nil
@@ -20,6 +23,7 @@ local WorldMapPlayerModel = nil
 local abs = math.abs
 local cos, sin = math.cos, math.sin
 local min, max = math.min, math.max
+local mod = math.mod
 local SQRT2 = math.sqrt(2)
 local PI_025 = 0.25 * math.pi
 local PI_075 = 0.75 * math.pi
@@ -42,7 +46,21 @@ local lastPinScaleFactor = nil
 local lastMapContinent = nil
 local lastMapZone = nil
 
--- list of map pin frame names to inverse-scale when zoomed in
+-- smooth zoom state (OnUpdate attached only while animating)
+local smoothZoomFrame = nil
+local smoothTargetScale = nil
+local smoothAnchorX = 0
+local smoothAnchorY = 0
+local SMOOTH_ZOOM_SPEED = 18
+
+-- 2D ping ring state (OnUpdate attached only while pulsing)
+local pingFrame = nil
+local pingElapsed = 0
+local PING_PULSE_DURATION = 0.8
+local PING_TOTAL_DURATION = 2.4
+local PING_BASE_SIZE = 32
+
+-- list of Blizzard map pin frame names to inverse-scale when zoomed in
 local PIN_FRAME_NAMES = {}
 do
 	local idx = 1
@@ -90,6 +108,30 @@ function Magnify_ResetSettings()
 	Magnify_ApplySettings()
 end
 
+local function ScaleSinglePin(pin, factor, refreshBase)
+	if not pin then return end
+	if not pin._magnifyBaseW or refreshBase then
+		local w = pin:GetWidth()
+		local h = pin:GetHeight()
+		if w and w > 0 then pin._magnifyBaseW = w end
+		if h and h > 0 then pin._magnifyBaseH = h end
+		if not pin._magnifyBaseW then pin._magnifyBaseW = 16 end
+		if not pin._magnifyBaseH then pin._magnifyBaseH = 16 end
+	end
+	pin:SetWidth(pin._magnifyBaseW * factor)
+	pin:SetHeight(pin._magnifyBaseH * factor)
+	if pin.glow then
+		if not pin.glow._magnifyBaseW or refreshBase then
+			local gw = pin.glow:GetWidth()
+			local gh = pin.glow:GetHeight()
+			pin.glow._magnifyBaseW = (gw and gw > 0) and gw or 52
+			pin.glow._magnifyBaseH = (gh and gh > 0) and gh or 52
+		end
+		pin.glow:SetWidth(pin.glow._magnifyBaseW * factor)
+		pin.glow:SetHeight(pin.glow._magnifyBaseH * factor)
+	end
+end
+
 function Magnify_UpdatePinScales(mapScale, force)
 	if not mapScale or mapScale <= 0 then
 		mapScale = WorldMapDetailFrame and WorldMapDetailFrame:GetScale() or 1
@@ -101,21 +143,26 @@ function Magnify_UpdatePinScales(mapScale, force)
 	if not force and lastPinScaleFactor and abs(lastPinScaleFactor - factor) < 0.0005 then
 		return
 	end
+	local refreshBase = (lastPinScaleFactor == nil or abs(lastPinScaleFactor - 1) < 0.001) and (abs(factor - 1) < 0.001)
 	lastPinScaleFactor = factor
 
+	-- Blizzard party, raid, and corpse pins
 	local i
 	for i = 1, PIN_FRAME_COUNT do
-		local pin = getglobal(PIN_FRAME_NAMES[i])
-		if pin then
-			if not pin._magnifyBaseW then
-				local w = pin:GetWidth()
-				local h = pin:GetHeight()
-				pin._magnifyBaseW = (w and w > 0) and w or 16
-				pin._magnifyBaseH = (h and h > 0) and h or 16
-			end
-			pin:SetWidth(pin._magnifyBaseW * factor)
-			pin:SetHeight(pin._magnifyBaseH * factor)
-		end
+		ScaleSinglePin(getglobal(PIN_FRAME_NAMES[i]), factor, refreshBase)
+	end
+
+	-- ModernMapMarkers pins (pfQuest already inverse-scales its own pins via WorldMapDetailFrame.SetScale)
+	local mmmWp = getglobal('ModernMapMarkersWaypointPin')
+	if mmmWp then
+		ScaleSinglePin(mmmWp, factor, refreshBase)
+	end
+	local m = 1
+	while m <= 60 do
+		local marker = getglobal('ModernMapMarkerIcon' .. m)
+		if not marker then break end
+		ScaleSinglePin(marker, factor, refreshBase)
+		m = m + 1
 	end
 end
 
@@ -131,6 +178,149 @@ function Magnify_UpdateScrollBounds(scale)
 	WorldMapFrameScrollFrame.zoomedIn = (scale > MAGNIFY_MIN_ZOOM + 0.001)
 end
 
+local function StopSmoothZoom()
+	smoothTargetScale = nil
+	if smoothZoomFrame then
+		smoothZoomFrame:SetScript('OnUpdate', nil)
+	end
+end
+
+local function ApplyZoomAtPoint(newScale, frameX, frameY)
+	if not WorldMapFrameScrollFrame or not WorldMapDetailFrame then return end
+	local oldScale = WorldMapDetailFrame:GetScale()
+	if abs(newScale - oldScale) < 0.0001 then return end
+
+	local oldScrollH = WorldMapFrameScrollFrame:GetHorizontalScroll()
+	local oldScrollV = WorldMapFrameScrollFrame:GetVerticalScroll()
+
+	WorldMapDetailFrame:SetScale(newScale)
+	Magnify_UpdateScrollBounds(newScale)
+
+	local centerX = -oldScrollH + frameX / oldScale
+	local centerY = oldScrollV + frameY / oldScale
+	local newScrollH = centerX - frameX / newScale
+	local newScrollV = centerY - frameY / newScale
+
+	newScrollH = min(max(0, newScrollH), WorldMapFrameScrollFrame.maxX)
+	newScrollV = min(max(0, newScrollV), WorldMapFrameScrollFrame.maxY)
+
+	WorldMapFrameScrollFrame:SetHorizontalScroll(-newScrollH)
+	WorldMapFrameScrollFrame:SetVerticalScroll(newScrollV)
+
+	Magnify_UpdatePinScales(newScale, false)
+	if Magnify_UpdateZoomIndicator then
+		Magnify_UpdateZoomIndicator()
+	end
+end
+
+local function SmoothZoom_OnUpdate()
+	if not smoothTargetScale or not WorldMapDetailFrame then
+		StopSmoothZoom()
+		return
+	end
+	local curScale = WorldMapDetailFrame:GetScale()
+	local diff = smoothTargetScale - curScale
+	if abs(diff) < 0.003 then
+		local finalScale = smoothTargetScale
+		StopSmoothZoom()
+		ApplyZoomAtPoint(finalScale, smoothAnchorX, smoothAnchorY)
+		return
+	end
+	local stepFactor = min(1, arg1 * SMOOTH_ZOOM_SPEED)
+	ApplyZoomAtPoint(curScale + diff * stepFactor, smoothAnchorX, smoothAnchorY)
+end
+
+-- 2D Ping Ring (replaces disabled 3D WorldMapPing model)
+local function PingFrame_OnUpdate()
+	pingElapsed = pingElapsed + arg1
+	if pingElapsed >= PING_TOTAL_DURATION then
+		this:Hide()
+		this:SetScript('OnUpdate', nil)
+		return
+	end
+	local progress = mod(pingElapsed, PING_PULSE_DURATION) / PING_PULSE_DURATION
+	local mapScale = WorldMapDetailFrame and WorldMapDetailFrame:GetScale() or 1
+	local size = (PING_BASE_SIZE * (0.6 + 1.2 * progress)) / mapScale
+	this.tex:SetWidth(size)
+	this.tex:SetHeight(size)
+	this.tex:SetAlpha(1 - progress)
+end
+
+local function TriggerPingRing()
+	if not Magnify_Settings or not Magnify_Settings['ping_ring'] then return end
+	if not WorldMapFrame or not WorldMapFrame:IsShown() or not WorldMapDetailFrame then return end
+
+	if not pingFrame then
+		pingFrame = CreateFrame('Frame', 'MagnifyPingFrame', WorldMapButton)
+		pingFrame:SetWidth(1)
+		pingFrame:SetHeight(1)
+		pingFrame:SetFrameLevel(WorldMapButton:GetFrameLevel() + 10)
+		pingFrame.tex = pingFrame:CreateTexture(nil, 'OVERLAY')
+		pingFrame.tex:SetTexture('Interface\\Minimap\\Ping\\ping2')
+		pingFrame.tex:SetBlendMode('ADD')
+		pingFrame.tex:SetVertexColor(1, 0.85, 0.2, 1)
+		pingFrame.tex:SetPoint('CENTER', pingFrame, 'CENTER', 0, 0)
+	end
+
+	local placed = false
+	if WorldMapPing then
+		local point, relTo, relPoint, xOfs, yOfs = WorldMapPing:GetPoint(1)
+		if point and xOfs and yOfs then
+			pingFrame:ClearAllPoints()
+			pingFrame:SetPoint(point, relTo or WorldMapDetailFrame, relPoint or 'TOPLEFT', xOfs, yOfs)
+			placed = true
+		end
+	end
+	if not placed then
+		local px, py = GetPlayerMapPosition('player')
+		if px and py and (px > 0 or py > 0) then
+			pingFrame:ClearAllPoints()
+			pingFrame:SetPoint('CENTER', WorldMapDetailFrame, 'TOPLEFT', px * WorldMapDetailFrame:GetWidth(), -py * WorldMapDetailFrame:GetHeight())
+			placed = true
+		end
+	end
+	if not placed then return end
+
+	pingElapsed = 0
+	pingFrame:Show()
+	pingFrame:SetScript('OnUpdate', PingFrame_OnUpdate)
+end
+
+-- Share formatted coordinates to chat editbox
+function Magnify_GetDisplayedMapZoneName()
+	local cont = GetCurrentMapContinent()
+	local zone = GetCurrentMapZone()
+	if cont and cont > 0 and zone and zone > 0 then
+		local zones = { GetMapZones(cont) }
+		if zones[zone] and zones[zone] ~= '' then
+			return zones[zone]
+		end
+	end
+	if WorldMapFrameAreaLabel then
+		local label = WorldMapFrameAreaLabel:GetText()
+		if label and label ~= '' then
+			return label
+		end
+	end
+	return GetRealZoneText() or ''
+end
+
+function Magnify_ShareCoordsToChat(zoneName, xPct, yPct)
+	if not xPct or not yPct then return end
+	local text
+	if zoneName and zoneName ~= '' then
+		text = string.format('[%s: %.1f, %.1f]', zoneName, xPct, yPct)
+	else
+		text = string.format('[%.1f, %.1f]', xPct, yPct)
+	end
+
+	if ChatFrameEditBox and ChatFrameEditBox:IsVisible() then
+		ChatFrameEditBox:Insert(text)
+	elseif ChatFrame_OpenChat then
+		ChatFrame_OpenChat(text)
+	end
+end
+
 function Magnify_ApplySettings()
 	Magnify_EnsureSettings()
 	MAGNIFY_MAX_ZOOM = Magnify_Settings['max_zoom']
@@ -140,6 +330,7 @@ function Magnify_ApplySettings()
 		local curScale = WorldMapDetailFrame:GetScale()
 		local maxZoom = max(MAGNIFY_MIN_ZOOM, MAGNIFY_MAX_ZOOM)
 		if curScale > maxZoom then
+			StopSmoothZoom()
 			WorldMapDetailFrame:SetScale(maxZoom)
 			Magnify_UpdateScrollBounds(maxZoom)
 			local curH = -WorldMapFrameScrollFrame:GetHorizontalScroll()
@@ -169,6 +360,7 @@ function Magnify_CenterOnPlayer(resetIfCentered)
 		return false
 	end
 
+	StopSmoothZoom()
 	local scale = WorldMapDetailFrame:GetScale()
 	Magnify_UpdateScrollBounds(scale)
 
@@ -194,7 +386,39 @@ function Magnify_CenterOnPlayer(resetIfCentered)
 	return true
 end
 
+-- Public API: zoom and center on normalized map coordinates (0..1, 0..1)
+function Magnify_FocusOnPoint(x, y, targetZoom)
+	if not WorldMapFrameScrollFrame or not WorldMapDetailFrame then return false end
+	if not x or not y or x < 0 or x > 1 or y < 0 or y > 1 then return false end
+
+	StopSmoothZoom()
+	local maxZoom = max(MAGNIFY_MIN_ZOOM, MAGNIFY_MAX_ZOOM)
+	local zoom = min(maxZoom, max(MAGNIFY_MIN_ZOOM, targetZoom or 1.6))
+
+	WorldMapDetailFrame:SetScale(zoom)
+	Magnify_UpdateScrollBounds(zoom)
+
+	local targetX = x * WorldMapDetailFrame:GetWidth()
+	local targetY = y * WorldMapDetailFrame:GetHeight()
+	local viewW = WorldMapFrameScrollFrame:GetWidth() / zoom
+	local viewH = WorldMapFrameScrollFrame:GetHeight() / zoom
+
+	local scrollH = min(max(0, targetX - viewW * 0.5), WorldMapFrameScrollFrame.maxX)
+	local scrollV = min(max(0, targetY - viewH * 0.5), WorldMapFrameScrollFrame.maxY)
+
+	WorldMapFrameScrollFrame:SetHorizontalScroll(-scrollH)
+	WorldMapFrameScrollFrame:SetVerticalScroll(scrollV)
+
+	lastArrowSize = nil
+	Magnify_UpdatePinScales(zoom, true)
+	if Magnify_UpdateZoomIndicator then
+		Magnify_UpdateZoomIndicator()
+	end
+	return true
+end
+
 function Magnify_ResetZoom()
+	StopSmoothZoom()
 	if not WorldMapDetailFrame or not WorldMapFrameScrollFrame then return end
 	WorldMapDetailFrame:SetScale(MAGNIFY_MIN_ZOOM)
 
@@ -215,6 +439,7 @@ end
 
 function WorldMapFrameScrollFrame_OnMouseDown()
 	if arg1 == 'LeftButton' and this.zoomedIn then
+		StopSmoothZoom()
 		this.panning = true
 
 		local x, y = GetCursorPosition()
@@ -243,6 +468,29 @@ function WorldMapFrameScrollFrame_OnMouseUp()
 		return
 	end
 
+	-- Shift + Right-Click shares hovered map coordinates to chat without zooming out
+	if arg1 == 'RightButton' and IsShiftKeyDown() and not this.moved then
+		local x, y = GetCursorPosition()
+		local scale = WorldMapDetailFrame:GetEffectiveScale()
+		if scale and scale > 0 then
+			x = x / scale
+			y = y / scale
+			local left = WorldMapDetailFrame:GetLeft()
+			local top = WorldMapDetailFrame:GetTop()
+			local width = WorldMapDetailFrame:GetWidth()
+			local height = WorldMapDetailFrame:GetHeight()
+			if left and top and width and height and width > 0 and height > 0 then
+				local cx = (x - left) / width
+				local cy = (top - y) / height
+				if cx >= 0 and cy >= 0 and cx <= 1 and cy <= 1 then
+					Magnify_ShareCoordsToChat(Magnify_GetDisplayedMapZoneName(), cx * 100, cy * 100)
+				end
+			end
+		end
+		this.moved = false
+		return
+	end
+
 	if not this.moved then
 		local prevCont = GetCurrentMapContinent()
 		local prevZone = GetCurrentMapZone()
@@ -260,18 +508,15 @@ function WorldMapFrameScrollFrame_OnMouseUp()
 end
 
 function WorldMapFrameScrollFrame_OnMouseWheel()
-	local oldScrollH = this:GetHorizontalScroll()
-	local oldScrollV = this:GetVerticalScroll()
-
-	local oldScale = WorldMapDetailFrame:GetScale()
+	local baseScale = smoothTargetScale or WorldMapDetailFrame:GetScale()
 	local step = MAGNIFY_ZOOM_STEP * (IsShiftKeyDown() and 2 or 1)
 	local maxZoom = max(MAGNIFY_MIN_ZOOM, MAGNIFY_MAX_ZOOM)
 
-	local newScale = oldScale + arg1 * step
+	local newScale = baseScale + arg1 * step
 	newScale = max(MAGNIFY_MIN_ZOOM, newScale)
 	newScale = min(maxZoom, newScale)
 
-	if abs(newScale - oldScale) < 0.0001 then
+	if abs(newScale - baseScale) < 0.0001 then
 		return
 	end
 
@@ -283,23 +528,17 @@ function WorldMapFrameScrollFrame_OnMouseWheel()
 	local frameX = cursorX - this:GetLeft()
 	local frameY = this:GetTop() - cursorY
 
-	WorldMapDetailFrame:SetScale(newScale)
-	Magnify_UpdateScrollBounds(newScale)
-
-	local centerX = -oldScrollH + frameX / oldScale
-	local centerY = oldScrollV + frameY / oldScale
-	local newScrollH = centerX - frameX / newScale
-	local newScrollV = centerY - frameY / newScale
-
-	newScrollH = min(max(0, newScrollH), this.maxX)
-	newScrollV = min(max(0, newScrollV), this.maxY)
-
-	this:SetHorizontalScroll(-newScrollH)
-	this:SetVerticalScroll(newScrollV)
-
-	Magnify_UpdatePinScales(newScale, false)
-	if Magnify_UpdateZoomIndicator then
-		Magnify_UpdateZoomIndicator()
+	if Magnify_Settings and Magnify_Settings['smooth_zoom'] then
+		smoothTargetScale = newScale
+		smoothAnchorX = frameX
+		smoothAnchorY = frameY
+		if not smoothZoomFrame then
+			smoothZoomFrame = CreateFrame('Frame', nil, WorldMapFrame)
+		end
+		smoothZoomFrame:SetScript('OnUpdate', SmoothZoom_OnUpdate)
+	else
+		StopSmoothZoom()
+		ApplyZoomAtPoint(newScale, frameX, frameY)
 	end
 end
 
@@ -426,7 +665,11 @@ local function WorldMapFrame_OnShow()
 		WorldMapPlayer:SetScript('OnUpdate', nil)
 	end
 
-	Magnify_UpdatePinScales(WorldMapDetailFrame:GetScale(), false)
+	if Magnify_Settings and Magnify_Settings['auto_center'] and WorldMapFrameScrollFrame and WorldMapFrameScrollFrame.zoomedIn then
+		Magnify_CenterOnPlayer(false)
+	end
+
+	Magnify_UpdatePinScales(WorldMapDetailFrame:GetScale(), true)
 	if Magnify_UpdateZoomIndicator then
 		Magnify_UpdateZoomIndicator()
 	end
@@ -436,6 +679,12 @@ local WorldMapFrame_OldOnHide = WorldMapFrame:GetScript('OnHide')
 local function WorldMapFrame_OnHide()
 	if WorldMapFrame_OldOnHide then
 		WorldMapFrame_OldOnHide()
+	end
+
+	StopSmoothZoom()
+	if pingFrame then
+		pingFrame:Hide()
+		pingFrame:SetScript('OnUpdate', nil)
 	end
 
 	WorldMapFrameScrollFrame.panning = false
@@ -461,6 +710,8 @@ local function HandleEvent()
 				lastMapZone = zone
 				if WorldMapFrameScrollFrame and WorldMapFrameScrollFrame.zoomedIn then
 					Magnify_ResetZoom()
+				else
+					Magnify_UpdatePinScales(WorldMapDetailFrame:GetScale(), true)
 				end
 			else
 				lastMapContinent = cont
@@ -509,7 +760,9 @@ local function HandleEvent()
 	end
 
 	if WorldMapPing then
-		WorldMapPing.Show = function() return end
+		WorldMapPing.Show = function()
+			TriggerPingRing()
+		end
 		WorldMapPing:SetModelScale(0)
 	end
 
