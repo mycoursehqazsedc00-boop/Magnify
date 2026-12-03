@@ -5,7 +5,11 @@
 **Repository:** https://github.com/mycoursehqazsedc00-boop/Magnify
 
 ## Client Mods Used
-No external client DLL mods are required. Magnify runs purely on stock Vanilla WoW 1.12 / Turtle WoW Lua 5.0.
+| Mod | Purpose in this addon | Required? |
+|---|---|---|
+| [ClassicAPI](https://github.com/brues-code/ClassicAPI) | Keeps `Player: X / Y` coordinates and click-to-share live while browsing other zones/continents via `C_Map.GetBestMapForUnit` and `C_Map.GetPlayerMapPosition` (uses zero-allocation `buf` reuse on v1.24.3+, backward compatible with older versions) | Optional |
+
+Magnify runs purely on stock Vanilla WoW 1.12 / Turtle WoW Lua 5.0 when ClassicAPI is not installed.
 
 ## Companion & Integrated Addons
 - **[ModernMapMarkers](https://github.com/mycoursehqazsedc00-boop/ModernMapMarkers)** — Full two-way synergy:

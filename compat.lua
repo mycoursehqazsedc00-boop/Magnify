@@ -5,6 +5,36 @@ local coordUpdater = nil
 local lastCursorText = nil
 local lastPlayerText = nil
 local hooksInstalled = false
+local playerPosBuf = nil
+
+-- Returns live player coords (0..1, 0..1), falling back to ClassicAPI C_Map when viewing another zone
+local function GetLivePlayerCoords()
+	local px, py = GetPlayerMapPosition("player")
+	if px and py and (px > 0 or py > 0) then
+		return px, py
+	end
+	if type(C_Map) == "table"
+	   and type(C_Map.GetBestMapForUnit) == "function"
+	   and type(C_Map.GetPlayerMapPosition) == "function" then
+		local okId, mapID = pcall(C_Map.GetBestMapForUnit, "player")
+		if okId and mapID then
+			local okPos, pos = pcall(C_Map.GetPlayerMapPosition, mapID, "player", playerPosBuf)
+			if okPos and pos then
+				playerPosBuf = pos
+				local x, y
+				if type(pos.GetXY) == "function" then
+					x, y = pos:GetXY()
+				else
+					x, y = pos.x, pos.y
+				end
+				if x and y and (x > 0 or y > 0) then
+					return x, y
+				end
+			end
+		end
+	end
+	return nil, nil
+end
 
 -- Dynamically update coordinate & zoom indicator positions based on map mode
 local function UpdateCoordinatePosition()
@@ -69,9 +99,9 @@ local function CoordUpdater_OnUpdate()
 		myCoords.text:SetText(cursorStr)
 	end
 
-	-- Player coordinates
+	-- Player coordinates (stays live across zones when ClassicAPI C_Map is available)
 	local playerStr = "Player: N/A"
-	local px, py = GetPlayerMapPosition("player")
+	local px, py = GetLivePlayerCoords()
 	if px and py and (px > 0 or py > 0) then
 		playerStr = string.format("Player: %.1f / %.1f", px * 100, py * 100)
 	end
@@ -194,7 +224,7 @@ local function ReplaceCoordinates()
 		myPlayer.text:SetJustifyH("RIGHT")
 
 		myPlayer:SetScript("OnClick", function()
-			local px, py = GetPlayerMapPosition("player")
+			local px, py = GetLivePlayerCoords()
 			if px and py and (px > 0 or py > 0) and Magnify_ShareCoordsToChat then
 				Magnify_ShareCoordsToChat(GetRealZoneText() or "", px * 100, py * 100)
 			end
